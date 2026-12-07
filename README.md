@@ -7,15 +7,27 @@ Every part is a hand-written module with a plain, spelled-out name (`token_embed
 `learning_rate` — no `wte`, `ctx`, `lr`). Think *nanoGPT, but every weight and every step is named and easy
 to follow*.
 
-This code trained GPT-2 small from scratch and achieved a lower validation loss than OpenAI's GPT-2 small on the same
-99.6M held-out FineWeb-Edu tokens (**3.05 vs. 3.30**), after 15.6 hours of training on one Colab A100. This model
-trained on FineWeb-Edu and OpenAI's didn't, so the comparison favors this model and isn't a measure of which is better
-overall.
+This code trained GPT-2 small (124M) and GPT-2 medium (355M) from scratch on the same 9.85 billion FineWeb-Edu
+tokens. Small took 15.6 hours on one Colab A100, and medium took 17.8 hours on one rented H100.
 
-[How I trained it (blog post)](https://johnmachado.dev/blog/how-i-trained-gpt2-small/) · [The exact moments GPT-2 small learns (blog post)](https://johnmachado.dev/blog/what-gpt2-learns/) · [How I trained GPT-2 medium from scratch (blog post)](https://johnmachado.dev/blog/how-i-trained-gpt2-medium/) · [The numbers ↓](#train-gpt-2-small-from-scratch) ·
-[The model on Hugging Face](https://huggingface.co/John-Machado/gpt2-small-fineweb-edu)
+On HellaSwag, a multiple-choice test of common sense that none of these models trained on, small about ties OpenAI's
+GPT-2 small, and OpenAI's GPT-2 medium scores higher than medium:
 
-- **Train GPT-2 small (124M) from scratch** on 10B tokens of FineWeb-Edu, on one cloud GPU, and score it against OpenAI's.
+| HellaSwag accuracy | Small (124M) | Medium (355M) |
+|---|---|---|
+| Trained with this repo | **30.40%** | 34.15% |
+| OpenAI's GPT-2 (2019) | 29.55% | **37.64%** |
+
+On the FineWeb-Edu validation set, 99.6M tokens no model saw in training, both reach a lower loss than OpenAI's model
+of the same size (small 3.05 vs. 3.30, medium 2.88 vs. 3.02). That test favors them, because they trained on
+FineWeb-Edu and OpenAI's didn't.
+
+[How I trained GPT-2 small from scratch (blog post)](https://johnmachado.dev/blog/how-i-trained-gpt2-small/) · [The exact moments GPT-2 small learns (blog post)](https://johnmachado.dev/blog/what-gpt2-learns/) · [How I trained GPT-2 medium from scratch (blog post)](https://johnmachado.dev/blog/how-i-trained-gpt2-medium/) ·
+[GPT-2 small on Hugging Face](https://huggingface.co/John-Machado/gpt2-small-fineweb-edu) · [GPT-2 medium on Hugging Face](https://huggingface.co/John-Machado/gpt2-medium-fineweb-edu) · [The numbers ↓](#train-gpt-2-small-from-scratch)
+
+- **Train GPT-2 small (124M) or medium (355M) from scratch** on 10B tokens of FineWeb-Edu, on one cloud GPU, and
+  score it against OpenAI's.
+- **Score models on HellaSwag** with `src/run/hellaswag.py`, the same way as Karpathy's build-nanogpt.
 - **Train your own** on any `.txt` files. One book trains in about a minute on an M1 Pro.
 - **Load OpenAI's GPT-2** (124M) into the same code. Its outputs match Hugging Face's.
 - **Read every piece.** One small file per part, with tests.
