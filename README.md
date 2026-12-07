@@ -29,7 +29,7 @@ FineWeb-Edu and OpenAI's didn't.
   score it against OpenAI's.
 - **Score models on HellaSwag** with `src/run/hellaswag.py`, the same way as Karpathy's build-nanogpt.
 - **Train your own** on any `.txt` files. One book trains in about a minute on an M1 Pro.
-- **Load OpenAI's GPT-2** (124M) into the same code. Its outputs match Hugging Face's.
+- **Load OpenAI's GPT-2**, any of its four sizes (124M to 1.5B), into the same code. Its outputs match Hugging Face's.
 - **Read every piece.** One small file per part, with tests.
 
 ## Setup
@@ -466,6 +466,15 @@ tokenizer = AutoTokenizer.from_pretrained("gpt2")
 ids = tokenizer.encode("France: Paris\nItaly: Rome\nSpain:", return_tensors="pt")
 print(tokenizer.decode(model.generate(ids, max_new_tokens=1, top_k=1)[0]))   # ... Spain: Madrid
 ```
+
+The other sizes load the same way, with the same tokenizer. Use these names:
+
+| Name | Parameters | Download |
+|---|---|---|
+| `"gpt2"` | 124M | 0.55 GB |
+| `"gpt2-medium"` | 355M | 1.52 GB |
+| `"gpt2-large"` | 774M | 3.25 GB |
+| `"gpt2-xl"` | 1.5B | 6.43 GB |
 
 ## Where things are
 
