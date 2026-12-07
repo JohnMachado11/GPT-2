@@ -25,6 +25,10 @@ src/run/shards/
 src/run/data/*.txt
 !src/run/data/the_war_of_the_worlds.txt
 
+# HellaSwag, downloaded for hellaswag.py (large, regenerable) -- except its dataset card
+src/run/data/hellaswag/*
+!src/run/data/hellaswag/README.md
+
 # personal notes & scratch artifacts (kept local, never pushed)
 notes/
 
