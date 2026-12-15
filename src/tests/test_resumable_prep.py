@@ -5,11 +5,16 @@ import importlib.util
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
+import datasets
+import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 from transformers import AutoTokenizer
 
@@ -288,7 +293,7 @@ class FakeFineWeb(Stream):
 def run(monkeypatch, out, fail_at_page=None, error=ConnectionError, shard_size=1500, max_tokens=None):
     # prepare_data.py's main(), as the command line would call it -- with the fake FineWeb, pinned to a version
     monkeypatch.setattr(prepare_data, "load_dataset", lambda *args, revision, **kwargs: FakeFineWeb(fail_at_page, error))
-    prepare_data.main(argparse.Namespace(out=str(out), shard_size=shard_size, max_tokens=max_tokens))
+    prepare_data.main(argparse.Namespace(out=str(out), shard_size=shard_size, max_tokens=max_tokens, train_tokens=None))
 
 
 @pytest.fixture(scope="module")
@@ -364,9 +369,20 @@ def test_prepare_data_refuses_bad_options_before_downloading_anything(tmp_path, 
     def no_download(*args, **kwargs):
         raise AssertionError("FineWeb was opened before the options were checked")
     monkeypatch.setattr(prepare_data, "load_dataset", no_download)
-    options = {"out": str(tmp_path / "out"), "shard_size": 1500, "max_tokens": None} | bad
+    options = {"out": str(tmp_path / "out"), "shard_size": 1500, "max_tokens": None, "train_tokens": None} | bad
     with pytest.raises(PrepRefused, match="must be"):
         prepare_data.main(argparse.Namespace(**options))
+
+
+def test_without_train_tokens_the_settings_and_checkpoints_are_as_ever(tmp_path, monkeypatch, straight):
+    info = json.loads((straight / "info.json").read_text())
+    assert info == {"source": "HuggingFaceFW/fineweb-edu sample-10BT @ 87f09149ef4734204d70ed1d046ddc9ca3f2b8f9",
+                    "train_fraction": 0.99, "whole_documents": True, "shard_size": 1500, "val_shard_size": 10_000_000,
+                    "max_tokens": None, "train_tokens": info["train_tokens"], "val_tokens": info["val_tokens"],
+                    "train_shards": info["train_shards"], "val_shards": info["val_shards"]}
+    with pytest.raises(ConnectionError):
+        run(monkeypatch, tmp_path / "out", fail_at_page=2500)
+    assert json.loads((tmp_path / "out" / "checkpoint.json").read_text())["stream"] == {"position": 2000}
 
 
 def test_prepare_data_says_what_to_do_after_each_kind_of_stop():
@@ -439,3 +455,209 @@ quit_now(3)
     result = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, env=env, timeout=60)
     assert result.returncode == 3
     assert "leaked semaphore" not in result.stderr
+
+
+# ---------- --train-tokens: all of sample-10BT, then the pages sample-100BT has and it doesn't ----------
+# Real streaming datasets over small parquet files, so the stream's own save and restore are what's tested.
+
+OLD_ROWS = [(f"old-{i}", text) for i, text in enumerate(PAGES)]                              # sample-10BT
+NEW_ROWS = [(f"new-{j}", f"New page {j} says the Venusians landed near city {j * 3}.") for j in range(4000)]
+# sample-100BT holds all of sample-10BT's pages (its val ones too), among others, in its own order
+ROWS_100BT = [row for pair in zip(NEW_ROWS, OLD_ROWS) for row in pair] + NEW_ROWS[len(OLD_ROWS):]
+
+
+def write_parquet(folder, name, rows, files):
+    size = math.ceil(len(rows) / files)
+    for number in range(files):
+        chunk = rows[number * size : (number + 1) * size]
+        pq.write_table(pa.table({"id": [i for i, _ in chunk], "text": [t for _, t in chunk]}),
+                       folder / f"{name}_{number}.parquet", row_group_size=400)
+    return sorted(str(path) for path in folder.glob(f"{name}_*.parquet"))
+
+
+@pytest.fixture(scope="module")
+def parquet_files(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("parquet")
+    return {"sample-10BT": write_parquet(folder, "ten", OLD_ROWS, 4),
+            "sample-100BT": write_parquet(folder, "hundred", ROWS_100BT, 5)}
+
+
+class DropsAfter:
+    # a stream that raises after this many rows, as a dropped connection would -- and otherwise is the stream
+    def __init__(self, rows, count):
+        self.rows, self.count = rows, count
+        self.state_dict, self.load_state_dict = rows.state_dict, rows.load_state_dict
+
+    def __iter__(self):
+        for number, row in enumerate(self.rows):
+            if number == self.count:
+                raise ConnectionError("simulated: the connection dropped")
+            yield row
+
+
+def run_parquet(monkeypatch, parquet_files, out, train_tokens=None, drop_after=None, id_fetches=None):
+    # prepare_data.py's main() on the parquet files; drop_after, e.g. {"sample-100BT": 3000}: that stream drops
+    # after that many rows ("sample-10BT ids": the read of its id column). id_fetches (a list) collects the columns
+    # asked of each stream.
+    def load(path, name, split, streaming, revision, columns=None):
+        rows = datasets.load_dataset("parquet", data_files=parquet_files[name], split=split, streaming=streaming,
+                                     columns=columns)
+        if id_fetches is not None:
+            id_fetches.append((name, columns))
+        stream = name if columns is None else f"{name} ids"
+        return DropsAfter(rows, drop_after[stream]) if drop_after and stream in drop_after else rows
+    monkeypatch.setattr(prepare_data, "load_dataset", load)
+    prepare_data.main(argparse.Namespace(out=str(out), shard_size=1500, max_tokens=None, train_tokens=train_tokens))
+
+
+def tokens_of(out, name):
+    return np.concatenate([np.fromfile(path, dtype=np.uint16) for path in shard_paths(out, name)])
+
+
+def encoded(texts):
+    # what a prep writes for these pages: each page's tokens, then <|endoftext|>
+    return np.concatenate([TOKENIZER(text)["input_ids"] + [TOKENIZER.eos_token_id] for text in texts])
+
+
+@pytest.fixture(scope="module")
+def whole_10bt(parquet_files, tmp_path_factory):
+    # a prep of sample-10BT alone (no --train-tokens): what the others must start with
+    out, fetches = tmp_path_factory.mktemp("whole_10bt") / "out", []
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        run_parquet(monkeypatch, parquet_files, out, id_fetches=fetches)
+    assert fetches == [("sample-10BT", None)]          # never sample-100BT, never the ids
+    return out
+
+
+@pytest.fixture
+def measured_10bt(monkeypatch, whole_10bt):
+    # the two sizes prepare_data.py knows for the real sample-10BT, here those of the small stand-in
+    info = json.loads((whole_10bt / "info.json").read_text())
+    monkeypatch.setattr(prepare_data, "TRAIN_TOKENS_10BT", info["train_tokens"])
+    monkeypatch.setattr(prepare_data, "VAL_TOKENS_10BT", info["val_tokens"])
+    monkeypatch.setattr(prepare_data, "PAGES_10BT", len(OLD_ROWS))
+    return info["train_tokens"]
+
+
+def test_train_tokens_adds_the_new_pages_of_100bt_to_train_only(tmp_path, monkeypatch, capsys, parquet_files,
+                                                                whole_10bt, measured_10bt):
+    wanted, fetches = measured_10bt + 30_000, []
+    run_parquet(monkeypatch, parquet_files, tmp_path / "out", train_tokens=wanted, id_fetches=fetches)
+    out = capsys.readouterr().out
+    assert "WARNING" not in out and "reading the page ids of sample-10BT" in out
+    assert ("sample-10BT", ["id"]) in fetches                       # only the id column is asked for
+    info = json.loads((tmp_path / "out" / "info.json").read_text())
+    assert info["train_tokens"] == wanted
+    assert info["val_tokens"] == json.loads((whole_10bt / "info.json").read_text())["val_tokens"]
+    assert info["source"].startswith("HuggingFaceFW/fineweb-edu sample-10BT, then sample-100BT's other pages @ ")
+    # val is sample-10BT's, untouched; train is sample-10BT's train, then new pages only (none of the 10BT
+    # ones that sample-100BT repeats), in sample-100BT's order, the last one cut off where the count is reached
+    assert tokens_of(tmp_path / "out", "val").tolist() == tokens_of(whole_10bt, "val").tolist()
+    train = tokens_of(tmp_path / "out", "train")
+    assert train[:measured_10bt].tolist() == tokens_of(whole_10bt, "train").tolist()
+    assert train[measured_10bt:].tolist() == encoded(text for _, text in NEW_ROWS)[:30_000].tolist()
+    ids_file = tmp_path / "out" / "sample-10BT-ids.txt"           # kept for a resume; no shard, no leftover .tmp
+    assert ids_file.read_text().split("\n") == [i for i, _ in OLD_ROWS] + [""]
+    assert not list((tmp_path / "out").glob("*.tmp"))
+
+
+def test_the_skipped_pages_are_counted_and_printed(tmp_path, monkeypatch, capsys, parquet_files, measured_10bt):
+    run_parquet(monkeypatch, parquet_files, tmp_path / "out", train_tokens=measured_10bt + 30_000)
+    out = capsys.readouterr().out
+    counts = re.search(r"sample-100BT: ([\d,]+) pages read, ([\d,]+) skipped", out).groups()
+    read, skipped = (int(n.replace(",", "")) for n in counts)
+    assert 0 < read <= len(ROWS_100BT)
+    assert skipped == sum(i.startswith("old-") for i, _ in ROWS_100BT[:read]) > 0       # sample-10BT's pages
+    assert f"({skipped / read:.2%}) -- already in sample-10BT\n" in out
+    assert "since this run started" not in out
+
+
+def test_a_bigger_train_tokens_starts_with_exactly_a_smaller_ones_train_tokens(tmp_path, monkeypatch, parquet_files,
+                                                                              measured_10bt):
+    # large's prep and XL's: same stream, same order
+    run_parquet(monkeypatch, parquet_files, tmp_path / "small", train_tokens=measured_10bt + 20_000)
+    run_parquet(monkeypatch, parquet_files, tmp_path / "big", train_tokens=measured_10bt + 45_000)
+    small, big = tokens_of(tmp_path / "small", "train"), tokens_of(tmp_path / "big", "train")
+    assert len(small) == measured_10bt + 20_000 and len(big) == measured_10bt + 45_000
+    assert big[:len(small)].tolist() == small.tolist()
+
+
+def test_a_prep_that_runs_out_of_100bt_pages_says_so(tmp_path, monkeypatch, capsys, parquet_files, measured_10bt):
+    run_parquet(monkeypatch, parquet_files, tmp_path / "out", train_tokens=measured_10bt + 10_000_000)
+    assert "WARNING: wanted" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("drop_after", [
+    {"sample-10BT": 2500},          # inside sample-10BT
+    {"sample-10BT": 3499},          # its last page
+    {"sample-100BT": 0},            # the first page of sample-100BT (the batch spanning both is redone)
+    {"sample-100BT": 3000},         # inside sample-100BT
+    {"sample-100BT": 5000},         # later, after a checkpoint that has sample-10BT's stream at its end
+])
+def test_an_interrupted_train_tokens_prep_resumes_to_exactly_the_same_files(tmp_path, monkeypatch, capsys,
+                                                                           parquet_files, measured_10bt, drop_after):
+    wanted = measured_10bt + 40_000
+    run_parquet(monkeypatch, parquet_files, tmp_path / "straight", train_tokens=wanted)
+    first, second = [], []
+    with pytest.raises(ConnectionError):
+        run_parquet(monkeypatch, parquet_files, tmp_path / "out", train_tokens=wanted, drop_after=drop_after,
+                    id_fetches=first)
+    stopped_in_10bt = "sample-10BT" in drop_after       # then the ids weren't read yet
+    assert first.count(("sample-10BT", ["id"])) == (0 if stopped_in_10bt else 1)
+    capsys.readouterr()
+    run_parquet(monkeypatch, parquet_files, tmp_path / "out", train_tokens=wanted, id_fetches=second)
+    assert second.count(("sample-10BT", ["id"])) == (1 if stopped_in_10bt else 0)     # else: read from the file
+    assert "(counted since this run started)" in capsys.readouterr().out
+    assert data_files(tmp_path / "out") == data_files(tmp_path / "straight")
+    stream = json.loads((tmp_path / "out" / "checkpoint.json").read_text())["stream"]
+    assert stream.keys() == {"sample-10BT", "sample-100BT"}
+
+
+def test_a_cut_short_ids_file_is_refused(tmp_path, monkeypatch, parquet_files, measured_10bt):
+    out = tmp_path / "out"
+    with pytest.raises(ConnectionError):
+        run_parquet(monkeypatch, parquet_files, out, train_tokens=measured_10bt + 40_000,
+                    drop_after={"sample-100BT": 3000})
+    ids_file = out / "sample-10BT-ids.txt"
+    ids_file.write_text("".join(f"{i}\n" for i, _ in OLD_ROWS[:-5]))           # as if the upload stopped early
+    with pytest.raises(PrepRefused, match=r"has 3,495 ids, not 3,500.* delete that file and run the same command"):
+        run_parquet(monkeypatch, parquet_files, out, train_tokens=measured_10bt + 40_000)
+    ids_file.write_text("".join(f"{i}\n" for i, _ in OLD_ROWS)[:-1])            # stopped inside the last line
+    with pytest.raises(PrepRefused, match=r"has 3,499 ids, not 3,500.* delete that file"):
+        run_parquet(monkeypatch, parquet_files, out, train_tokens=measured_10bt + 40_000)
+
+
+def test_an_ids_list_stopped_partway_is_never_used(tmp_path, monkeypatch, parquet_files, measured_10bt):
+    # written whole or not at all: a drop while listing the ids leaves no sample-10BT-ids.txt, so the next run
+    # lists them again and ends exactly as an uninterrupted prep
+    wanted, out = measured_10bt + 40_000, tmp_path / "out"
+    run_parquet(monkeypatch, parquet_files, tmp_path / "straight", train_tokens=wanted)
+    with pytest.raises(ConnectionError):
+        run_parquet(monkeypatch, parquet_files, out, train_tokens=wanted, drop_after={"sample-10BT ids": 2000})
+    assert not (out / "sample-10BT-ids.txt").exists()
+    run_parquet(monkeypatch, parquet_files, out, train_tokens=wanted)
+    assert data_files(out) == data_files(tmp_path / "straight")
+
+
+def test_a_stream_restored_from_its_end_has_nothing_more(parquet_files):
+    # what a resume inside sample-100BT relies on for sample-10BT
+    rows = datasets.load_dataset("parquet", data_files=parquet_files["sample-10BT"], split="train", streaming=True)
+    assert len(list(rows)) == len(OLD_ROWS)
+    again = datasets.load_dataset("parquet", data_files=parquet_files["sample-10BT"], split="train", streaming=True)
+    again.load_state_dict(rows.state_dict())
+    assert list(again) == []
+
+
+@pytest.mark.parametrize("bad, match", [
+    (dict(train_tokens=math.nan), "must be a number above"), (dict(train_tokens=math.inf), "must be a number above"),
+    (dict(train_tokens=1e9), "must be a number above"),
+    (dict(train_tokens=9_854_302_149.0), "must be a number above"),         # sample-10BT's own size: nothing to add
+    (dict(train_tokens=2e10, max_tokens=1e10), "can't be used together"),
+])
+def test_train_tokens_refuses_what_it_cant_do_before_opening_a_dataset(tmp_path, monkeypatch, bad, match):
+    def no_download(*args, **kwargs):
+        raise AssertionError("FineWeb was opened before the options were checked")
+    monkeypatch.setattr(prepare_data, "load_dataset", no_download)
+    options = {"out": str(tmp_path / "out"), "shard_size": 1500, "max_tokens": None, "train_tokens": None} | bad
+    with pytest.raises(PrepRefused, match=match):
+        prepare_data.main(argparse.Namespace(**options))

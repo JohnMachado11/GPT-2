@@ -1,6 +1,7 @@
 # Train GPT-2 from scratch on the FineWeb-Edu shards prepare_data.py makes: one pass over them.
-# --size picks the model and its settings file: small (124M, src/run/settings_gpt2_small.py) or medium
-# (355M, src/run/settings_gpt2_medium.py). The two folders are flags too, since they differ per machine.
+# --size picks the model and its settings file: small (124M, src/run/settings_gpt2_small.py), medium
+# (355M, src/run/settings_gpt2_medium.py) or large (774M, src/run/settings_gpt2_large.py).
+# The two folders are flags too, since they differ per machine.
 # On Colab, with the shards copied from Google Drive to the runtime's own disk first (reading them off Drive
 # mid-run can stall), and the run folder on Drive so the checkpoints outlive the runtime:
 #
@@ -27,9 +28,9 @@ from gpt2.train.loop import train
 from gpt2.train.data import ShardLoader
 from gpt2.train.device import pick_device, supports_bf16
 from gpt2.train.shards import is_finished_build_of, read_json, shard_paths
-from run import settings_gpt2_small, settings_gpt2_medium
+from run import settings_gpt2_small, settings_gpt2_medium, settings_gpt2_large
 
-SETTINGS = {"small": settings_gpt2_small, "medium": settings_gpt2_medium}     # --size picks one
+SETTINGS = {"small": settings_gpt2_small, "medium": settings_gpt2_medium, "large": settings_gpt2_large}     # --size picks one
 
 
 def main(args):
@@ -125,7 +126,7 @@ def main(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Train GPT-2 from scratch on prepare_data.py's shards.")
-    parser.add_argument("--size", required=True, choices=SETTINGS, help="which GPT-2: small or medium")
+    parser.add_argument("--size", required=True, choices=SETTINGS, help="which GPT-2: small, medium or large")
     parser.add_argument("--data", required=True,
                         help="the folder prepare_data.py wrote (on Colab: a copy on the runtime's own disk)")
     parser.add_argument("--run-dir", required=True,

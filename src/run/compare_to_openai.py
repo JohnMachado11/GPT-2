@@ -6,7 +6,7 @@
 #   !PYTHONPATH=src python src/run/compare_to_openai.py --size small --data /content/fineweb --run-dir /content/drive/MyDrive/gpt2-run
 #
 # It scores the run's best.pt (or its last.pt, if no validation ran yet), so it works mid-run too.
-# The first run downloads OpenAI's weights from Hugging Face (about 550 MB for small, 1.5 GB for medium).
+# The first run downloads OpenAI's weights from Hugging Face (about 550 MB for small, 1.5 GB for medium, 3.2 GB for large).
 
 import argparse
 from pathlib import Path
@@ -17,9 +17,9 @@ from gpt2.train.data import ShardLoader
 from gpt2.train.device import pick_device, supports_bf16
 from gpt2.train.loop import estimate_loss
 from gpt2.train.shards import is_finished_build_of, shard_paths
-from run import settings_gpt2_small, settings_gpt2_medium
+from run import settings_gpt2_small, settings_gpt2_medium, settings_gpt2_large
 
-SETTINGS = {"small": settings_gpt2_small, "medium": settings_gpt2_medium}     # --size picks one
+SETTINGS = {"small": settings_gpt2_small, "medium": settings_gpt2_medium, "large": settings_gpt2_large}     # --size picks one
 
 
 def main(args):
@@ -52,7 +52,7 @@ def main(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Score your GPT-2 and OpenAI's of the same size on the same text.")
-    parser.add_argument("--size", required=True, choices=SETTINGS, help="which GPT-2 the run trained: small or medium")
+    parser.add_argument("--size", required=True, choices=SETTINGS, help="which GPT-2 the run trained: small, medium or large")
     parser.add_argument("--data", required=True, help="the folder prepare_data.py wrote")
     parser.add_argument("--run-dir", required=True, help="the run folder train_gpt2.py saved into")
     main(parser.parse_args())

@@ -140,6 +140,27 @@ def test_prepare_stops_exactly_at_the_token_budget(tmp_path):
     assert len(read_set(tmp_path / "shards", "train")) + len(read_set(tmp_path / "shards", "val")) == 100
 
 
+def test_extra_documents_all_go_to_train_and_val_routing_of_the_others_is_unchanged(tmp_path):
+    documents = [f"Page {i} about the Martians." for i in range(250)]
+    extra = [f"Extra page {i} about the Venusians." for i in range(250)]       # would be every 100th, if counted
+    prepare(iter(documents), TOKENIZER, tmp_path / "plain", train_fraction=0.99, whole_documents=True)
+    prepare(iter(documents), TOKENIZER, tmp_path / "more", train_fraction=0.99, whole_documents=True,
+            extra_documents=iter(extra))
+    assert read_set(tmp_path / "more", "val") == read_set(tmp_path / "plain", "val")
+    extra_tokens = [t for text in extra for t in TOKENIZER(text)["input_ids"] + [ENDOFTEXT]]
+    assert read_set(tmp_path / "more", "train") == read_set(tmp_path / "plain", "train") + extra_tokens
+
+
+def test_the_budget_trims_across_the_boundary_between_documents_and_extra_documents(tmp_path):
+    documents = [f"Page {i} about the Martians." for i in range(150)]
+    extra = [f"Extra page {i} about the Venusians." for i in range(150)]
+    train, val = prepare(iter(documents), TOKENIZER, tmp_path / "a", train_fraction=0.99, whole_documents=True)
+    budget = train.total_tokens + val.total_tokens + 40          # 40 tokens into the extra documents
+    more_train, more_val = prepare(iter(documents), TOKENIZER, tmp_path / "b", train_fraction=0.99,
+                                   whole_documents=True, extra_documents=iter(extra), max_tokens=budget)
+    assert more_train.total_tokens == train.total_tokens + 40 and more_val.total_tokens == val.total_tokens
+
+
 def test_prepare_stops_reading_documents_once_the_budget_is_reached(tmp_path):
     # with FineWeb, reading on would stream all 10B tokens just to throw them away
     read = []

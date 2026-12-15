@@ -2,7 +2,7 @@ import hashlib
 import json
 import math
 import os
-from itertools import batched
+from itertools import batched, chain
 from pathlib import Path
 
 import numpy as np
@@ -102,7 +102,7 @@ def documents_from_folder(folder):
 
 
 def prepare(documents, tokenizer, out_dir, train_fraction, whole_documents, shard_size=100_000_000,
-            val_shard_size=None, max_tokens=None, source=None, checkpoints=None):
+            val_shard_size=None, max_tokens=None, source=None, checkpoints=None, extra_documents=()):
     # Tokenize documents ONCE and write them to out_dir as train_*.bin + val_*.bin. The split into
     # train and val happens here, in one of two ways:
     #   whole_documents=False -> for a few LONG documents (books): the last (1 - train_fraction) of EACH
@@ -112,6 +112,9 @@ def prepare(documents, tokenizer, out_dir, train_fraction, whole_documents, shar
     # val_shard_size: tokens per val shard (default: the same as a train shard)
     # checkpoints:    for a long prep that may be interrupted (FineWeb, on Colab) -- a Checkpoints object
     #                 from resumable_prep.py, which saves checkpoints along the way and can resume from one
+    # extra_documents: read after documents, and ALL go to train -- for more training data after a split that is
+    #                 already fixed, like FineWeb's (see prepare_data.py). For whole documents only: with
+    #                 whole_documents=False they'd be split like the others
     check_train_fraction(train_fraction, whole_documents)
     val_every = round(1 / (1 - train_fraction))
     if max_tokens is not None and max_tokens < 1:
@@ -139,12 +142,14 @@ def prepare(documents, tokenizer, out_dir, train_fraction, whole_documents, shar
     # Tokenize 1000 short documents per call -- much faster than one at a time -- but long documents one
     # at a time: many big files in one call would all be held in memory at once.
     # split_special_tokens: a literal "<|endoftext|>" in the text stays plain text.
-    for batch in batched(documents, 1000 if whole_documents else 1):
-        batch_token_ids = tokenizer(list(batch), split_special_tokens=True, return_attention_mask=False)["input_ids"]
+    all_documents = chain(((text, True) for text in documents), ((text, False) for text in extra_documents))
+    for batch in batched(all_documents, 1000 if whole_documents else 1):
+        batch_token_ids = tokenizer([text for text, _ in batch], split_special_tokens=True,
+                                    return_attention_mask=False)["input_ids"]
         train_shards_before = train.shard_index
-        for token_ids in batch_token_ids:
+        for (_, can_go_to_val), token_ids in zip(batch, batch_token_ids):
             if whole_documents:
-                add(val if documents_done % val_every == 0 else train, token_ids + [endoftext_id])
+                add(val if can_go_to_val and documents_done % val_every == 0 else train, token_ids + [endoftext_id])
             else:
                 split = int(train_fraction * len(token_ids))
                 add(train, token_ids[:split] + [endoftext_id])     # <|endoftext|> marks where each piece ends
