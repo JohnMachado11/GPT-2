@@ -14,7 +14,7 @@ from gpt2.model.gpt import GPT
 from gpt2.train.data import ShardLoader
 from gpt2.train.loop import estimate_loss
 from gpt2.train.shards import prepare, shard_paths
-from run import settings_gpt2_small, settings_gpt2_medium
+from run import settings_gpt2_small, settings_gpt2_medium, settings_gpt2_large
 
 
 TOKENIZER = AutoTokenizer.from_pretrained("gpt2")
@@ -37,13 +37,13 @@ compare_to_openai = load_script("compare_to_openai")
 @pytest.fixture
 def tiny(monkeypatch):
     # the real recipe and scripts, shrunk to a model the CPU trains in seconds: 2 x 2 x 16 = 64 tokens a step
-    # (both sizes shrunk the same way)
+    # (every size shrunk the same way)
     for name, value in dict(context_length=16, embed_dim=32, num_layers=1, num_heads=2, batch_size=2,
                             accumulation_steps=2, warmup_steps=3, eval_interval=5, checkpoint_interval=8,
                             print_interval=1, fast_attention=False, compile_model=False, max_new_tokens=3,
                             save_snapshots=True, snapshot_steps=[0, 4]).items():
-        monkeypatch.setattr(settings_gpt2_small, name, value)
-        monkeypatch.setattr(settings_gpt2_medium, name, value)
+        for settings in (settings_gpt2_small, settings_gpt2_medium, settings_gpt2_large):
+            monkeypatch.setattr(settings, name, value)
     for script in (train_gpt2, compare_to_openai):
         monkeypatch.setattr(script, "pick_device", lambda: "cpu")
     # the tokenizer this file already loaded (loading it again asks Hugging Face online every time)
@@ -147,9 +147,10 @@ def test_save_snapshots_off_keeps_none(tmp_path, tiny, monkeypatch, capsys):
     assert (tmp_path / "run" / "last.pt").exists() and not (tmp_path / "run" / "snapshots").exists()
 
 
-@pytest.mark.parametrize("size, width", [("small", 32), ("medium", 48)])
+@pytest.mark.parametrize("size, width", [("small", 32), ("medium", 48), ("large", 64)])
 def test_size_picks_its_own_settings_file(tmp_path, tiny, monkeypatch, size, width):
-    monkeypatch.setattr(settings_gpt2_medium, "embed_dim", 48)    # tell the two tiny sizes apart
+    monkeypatch.setattr(settings_gpt2_medium, "embed_dim", 48)    # tell the three tiny sizes apart
+    monkeypatch.setattr(settings_gpt2_large, "embed_dim", 64)
     run(prep(tmp_path / "data"), tmp_path / "run", size=size)
     assert torch.load(tmp_path / "run" / "last.pt", weights_only=False)["config"]["embed_dim"] == width
 
@@ -234,7 +235,7 @@ def test_compare_scores_all_of_val_once(tmp_path, tiny, capsys, monkeypatch):
     assert f"the same {every * SPAN:,} validation tokens" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("size, openai_model", [("small", "gpt2"), ("medium", "gpt2-medium")])
+@pytest.mark.parametrize("size, openai_model", [("small", "gpt2"), ("medium", "gpt2-medium"), ("large", "gpt2-large")])
 def test_compare_scores_against_openais_model_of_the_same_size(tmp_path, tiny, capsys, monkeypatch, size, openai_model):
     data, run_dir = prep(tmp_path / "data"), saved_model(tmp_path / "run")
     loaded = []
